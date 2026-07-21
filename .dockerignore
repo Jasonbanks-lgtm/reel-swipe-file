@@ -1,0 +1,10 @@
+venv/
+__pycache__/
+*.pyc
+swipefile.db
+downloads/
+shots/
+generated_scripts/
+.streamlit/secrets.toml
+.git/
+streamlit.log

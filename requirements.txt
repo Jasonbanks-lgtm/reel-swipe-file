@@ -1,0 +1,8 @@
+yt-dlp
+openai-whisper
+ffmpeg-python
+pypdf
+anthropic
+sqlalchemy
+psycopg2-binary
+streamlit
