@@ -21,8 +21,21 @@ import transcribe
 st.set_page_config(page_title="Reel Swipe File", layout="wide")
 
 
+def get_secret(key: str) -> str | None:
+    """Liest zuerst aus Umgebungsvariablen (z.B. Railway), sonst aus
+    .streamlit/secrets.toml (lokal). st.secrets wirft einen Fehler, wenn gar
+    keine secrets.toml existiert, daher hier defensiv abgefangen."""
+    value = os.environ.get(key)
+    if value:
+        return value
+    try:
+        return st.secrets.get(key)
+    except Exception:
+        return None
+
+
 def check_password() -> bool:
-    expected = st.secrets.get("APP_PASSWORD") or os.environ.get("APP_PASSWORD")
+    expected = get_secret("APP_PASSWORD")
     if not expected:
         st.error(
             "Kein APP_PASSWORD konfiguriert. Bitte in .streamlit/secrets.toml "
@@ -56,7 +69,7 @@ def transcribe_with_cache(filepath) -> str:
 
 
 def get_anthropic_api_key() -> str | None:
-    return st.secrets.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
+    return get_secret("ANTHROPIC_API_KEY")
 
 
 def render_download_tab():
