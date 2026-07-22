@@ -12,7 +12,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 # Whisper-Modell beim Build vorladen, damit der erste Nutzer nicht warten muss
-RUN python -c "import whisper; whisper.load_model('base')"
+RUN python -c "import whisper; whisper.load_model('tiny')"
 
 EXPOSE 8501
 

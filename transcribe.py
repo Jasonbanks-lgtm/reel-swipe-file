@@ -13,7 +13,7 @@ import whisper
 
 import db
 
-MODEL_SIZE = "base"  # tiny, base, small, medium, large
+MODEL_SIZE = "tiny"  # tiny, base, small, medium, large
 
 
 def transcribe_file(filepath: Path) -> str:
