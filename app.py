@@ -8,9 +8,12 @@ Start lokal:
 
 import json
 import os
+import sys
+from typing import Callable
 
 import streamlit as st
 import whisper
+import whisper.transcribe  # noqa: F401 - stellt sicher, dass das Submodul geladen ist
 
 import db
 import download
@@ -62,9 +65,45 @@ def get_whisper_model():
     return whisper.load_model(transcribe.MODEL_SIZE)
 
 
-def transcribe_with_cache(filepath) -> str:
+class _ProgressTqdm:
+    """Ersetzt whisper's internen tqdm-Fortschrittsbalken, um den Fortschritt
+    (0.0-1.0) an eine Streamlit-Progressbar weiterzureichen."""
+
+    def __init__(self, *args, total=None, disable=False, **kwargs):
+        self.total = total
+        self.n = 0
+        self.disable = disable
+
+    def update(self, n=1):
+        self.n += n
+        if not self.disable and self.total and _ProgressTqdm.callback:
+            _ProgressTqdm.callback(min(self.n / self.total, 1.0))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def set_description(self, *args, **kwargs):
+        pass
+
+    callback: Callable[[float], None] | None = None
+
+
+def transcribe_with_cache(filepath, progress_callback: Callable[[float], None] | None = None) -> str:
     model = get_whisper_model()
-    result = model.transcribe(str(filepath))
+    whisper_transcribe_module = sys.modules["whisper.transcribe"]
+
+    original_tqdm = whisper_transcribe_module.tqdm.tqdm
+    if progress_callback:
+        _ProgressTqdm.callback = progress_callback
+        whisper_transcribe_module.tqdm.tqdm = _ProgressTqdm
+    try:
+        result = model.transcribe(str(filepath), verbose=False)
+    finally:
+        whisper_transcribe_module.tqdm.tqdm = original_tqdm
+
     return result["text"].strip()
 
 
@@ -94,9 +133,14 @@ def render_download_tab():
         col1, col2 = st.columns(2)
         with col1:
             if st.button("Transkribieren"):
-                with st.spinner("Transkribiere mit Whisper..."):
-                    transcript = transcribe_with_cache(filepath)
-                    db.update_transcript(video_id, transcript)
+                progress_bar = st.progress(0, text="Transkribiere mit Whisper... 0%")
+
+                def update_progress(frac: float):
+                    progress_bar.progress(frac, text=f"Transkribiere mit Whisper... {int(frac * 100)}%")
+
+                transcript = transcribe_with_cache(filepath, progress_callback=update_progress)
+                db.update_transcript(video_id, transcript)
+                progress_bar.progress(1.0, text="Fertig (100%)")
                 st.success("Transkript gespeichert.")
                 st.text_area("Transkript", transcript, height=200)
         with col2:
