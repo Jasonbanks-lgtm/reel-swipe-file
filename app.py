@@ -20,6 +20,7 @@ import download
 import generate_script
 import shots
 import transcribe
+from paths import CUSTOMER_UPLOADS_DIR
 
 st.set_page_config(page_title="Reel Swipe File", layout="wide")
 
@@ -111,6 +112,125 @@ def get_anthropic_api_key() -> str | None:
     return get_secret("ANTHROPIC_API_KEY")
 
 
+def get_app_base_url() -> str:
+    return get_secret("APP_BASE_URL") or "https://reel-swipe-file-production-49d4.up.railway.app"
+
+
+def render_public_datenblatt_form(token: str):
+    customer = db.get_customer_by_token(token)
+    if customer is None:
+        st.error("Ungültiger Link.")
+        return
+
+    st.title(f"Immobilien-Datenblatt: {customer['name']}")
+    st.write(
+        "Bitte fülle die folgenden Angaben zu deiner Immobilie aus. Falls du "
+        "bereits ein Exposé als PDF hast, kannst du es unten zusätzlich hochladen."
+    )
+
+    if customer["filled_at"]:
+        st.info(
+            "Deine Angaben wurden bereits übermittelt. Du kannst sie hier bei "
+            "Bedarf aktualisieren und erneut absenden."
+        )
+
+    with st.form("datenblatt_form"):
+        address = st.text_input("Adresse", value=customer.get("address") or "")
+        col1, col2 = st.columns(2)
+        with col1:
+            living_area = st.text_input("Wohnfläche (m²)", value=customer.get("living_area") or "")
+            rooms = st.text_input("Zimmeranzahl", value=customer.get("rooms") or "")
+            price = st.text_input("Kaufpreis", value=customer.get("price") or "")
+        with col2:
+            plot_area = st.text_input("Grundstücksfläche (m²)", value=customer.get("plot_area") or "")
+            year_built = st.text_input("Baujahr", value=customer.get("year_built") or "")
+
+        features = st.text_area(
+            "Ausstattung/Besonderheiten", value=customer.get("features") or "", height=100
+        )
+        location_description = st.text_area(
+            "Lagebeschreibung", value=customer.get("location_description") or "", height=100
+        )
+        notes = st.text_area("Sonstige Anmerkungen", value=customer.get("notes") or "", height=80)
+
+        uploaded_pdf = st.file_uploader("Exposé (PDF) — optional", type="pdf")
+
+        submitted = st.form_submit_button("Absenden", type="primary")
+
+    if submitted:
+        expose_pdf_path = customer.get("expose_pdf_path")
+        if uploaded_pdf is not None:
+            CUSTOMER_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+            pdf_path = CUSTOMER_UPLOADS_DIR / f"{customer['id']}_{uploaded_pdf.name}"
+            pdf_path.write_bytes(uploaded_pdf.getvalue())
+            expose_pdf_path = str(pdf_path)
+
+        db.update_customer_datenblatt(
+            customer["id"],
+            address=address,
+            living_area=living_area,
+            plot_area=plot_area,
+            rooms=rooms,
+            year_built=year_built,
+            price=price,
+            features=features,
+            location_description=location_description,
+            notes=notes,
+            expose_pdf_path=expose_pdf_path,
+        )
+        st.success("Danke! Deine Angaben wurden gespeichert.")
+        st.balloons()
+
+
+def render_customers_tab():
+    st.header("Kunden")
+
+    existing_customers = db.list_customers()
+
+    with st.expander("Neuen Kunden anlegen", expanded=not existing_customers):
+        name = st.text_input("Kundenname", key="new_customer_name")
+        if st.button("Anlegen", key="create_customer_btn") and name:
+            customer = db.create_customer(name)
+            link = f"{get_app_base_url()}/?token={customer['token']}"
+            st.success(f"Kunde '{name}' angelegt.")
+            st.code(link)
+            st.caption(
+                "Schick diesen Link an den Kunden, damit er sein Datenblatt "
+                "ausfüllen kann (kein Passwort nötig)."
+            )
+
+    st.divider()
+
+    if not existing_customers:
+        st.info("Noch keine Kunden vorhanden.")
+        return
+
+    for customer in existing_customers:
+        status = "✅ Datenblatt ausgefüllt" if customer["filled_at"] else "⏳ Noch offen"
+        with st.expander(f"{customer['name']} — {status}"):
+            link = f"{get_app_base_url()}/?token={customer['token']}"
+            st.code(link)
+
+            if customer["filled_at"]:
+                for field, label in generate_script.DATENBLATT_LABELS:
+                    value = customer.get(field)
+                    if value:
+                        st.write(f"**{label}:** {value}")
+                if customer["expose_pdf_path"]:
+                    st.caption(f"Hochgeladenes Exposé: {os.path.basename(customer['expose_pdf_path'])}")
+            else:
+                st.info("Kunde hat das Datenblatt noch nicht ausgefüllt.")
+
+            customer_scripts = db.list_scripts_for_customer(customer["id"])
+            if customer_scripts:
+                st.write(f"{len(customer_scripts)} generierte(s) Skript(e):")
+                for s in customer_scripts:
+                    script_data = json.loads(s["script_json"])
+                    with st.expander(f"Skript vom {s['created_at']}", expanded=False):
+                        for shot in script_data["shots"]:
+                            st.write(f"**Shot {shot['shot']}:** {shot['text']}")
+
+
 def render_download_tab():
     st.header("Reel herunterladen")
     url = st.text_input("Instagram-Reel-URL")
@@ -184,34 +304,41 @@ def render_library_tab():
 
 
 def render_generate_tab():
-    st.header("Skript aus Exposé generieren")
+    st.header("Skript aus Kunden-Datenblatt generieren")
 
     videos = [v for v in db.list_videos() if v["transcript"] and v["shotlist"]]
     if not videos:
         st.info("Es gibt noch kein Video mit Transkript und Shotlist als Vorlage.")
         return
 
+    filled_customers = [c for c in db.list_customers() if c["filled_at"]]
+    if not filled_customers:
+        st.info(
+            "Es gibt noch keinen Kunden mit ausgefülltem Datenblatt. Lege im "
+            "Tab 'Kunden' einen Kunden an und schick ihm den Link."
+        )
+        return
+
     options = {f"#{v['id']} — {v['account_name']}": v["id"] for v in videos}
     selected_label = st.selectbox("Vorlage-Reel", list(options.keys()))
     video_id = options[selected_label]
 
-    uploaded_pdf = st.file_uploader("Exposé (PDF)", type="pdf")
+    customer_options = {c["name"]: c["id"] for c in filled_customers}
+    selected_customer_label = st.selectbox("Kunde", list(customer_options.keys()))
+    customer_id = customer_options[selected_customer_label]
 
-    if st.button("Skript generieren", type="primary") and uploaded_pdf:
+    if st.button("Skript generieren", type="primary"):
         api_key = get_anthropic_api_key()
         if not api_key:
             st.error("Kein ANTHROPIC_API_KEY konfiguriert (secrets.toml oder Umgebungsvariable).")
             return
 
         video = db.get_video(video_id)
+        customer = db.get_customer(customer_id)
         reference_shotlist = json.loads(video["shotlist"])
 
-        with st.spinner("Lese Exposé..."):
-            tmp_path = generate_script.GENERATED_SCRIPTS_DIR
-            tmp_path.mkdir(parents=True, exist_ok=True)
-            pdf_path = tmp_path / uploaded_pdf.name
-            pdf_path.write_bytes(uploaded_pdf.getvalue())
-            expose_text = generate_script.extract_pdf_text(pdf_path)
+        with st.spinner("Baue Exposé-Text aus Datenblatt..."):
+            expose_text = generate_script.build_expose_text(customer)
 
         with st.spinner("Generiere Skript..."):
             try:
@@ -222,6 +349,8 @@ def render_generate_tab():
                 st.error(f"Generierung fehlgeschlagen: {e}")
                 return
 
+        db.add_script(customer_id, video_id, script.model_dump_json(exclude_none=True))
+
         st.success("Skript generiert:")
         for shot in script.shots:
             st.text_area(f"Shot {shot.shot}", shot.text, height=100, key=f"gen_{shot.shot}")
@@ -229,23 +358,32 @@ def render_generate_tab():
         st.download_button(
             "Als JSON herunterladen",
             data=script.model_dump_json(indent=2, exclude_none=True),
-            file_name=f"script_from_{video_id}_{pdf_path.stem}.json",
+            file_name=f"script_{customer['name']}_{video_id}.json",
             mime="application/json",
         )
 
 
 def main():
+    db.init_db()
+
+    token = st.query_params.get("token")
+    if token:
+        render_public_datenblatt_form(token)
+        return
+
     if not check_password():
         return
 
-    db.init_db()
-
-    tab1, tab2, tab3 = st.tabs(["Reel herunterladen", "Bibliothek", "Skript generieren"])
+    tab1, tab2, tab3, tab4 = st.tabs(
+        ["Reel herunterladen", "Bibliothek", "Kunden", "Skript generieren"]
+    )
     with tab1:
         render_download_tab()
     with tab2:
         render_library_tab()
     with tab3:
+        render_customers_tab()
+    with tab4:
         render_generate_tab()
 
 

@@ -35,6 +35,39 @@ def extract_pdf_text(filepath: Path) -> str:
     return "\n".join(page.extract_text() or "" for page in reader.pages).strip()
 
 
+DATENBLATT_LABELS = [
+    ("address", "Adresse"),
+    ("living_area", "Wohnfläche"),
+    ("plot_area", "Grundstücksfläche"),
+    ("rooms", "Zimmeranzahl"),
+    ("year_built", "Baujahr"),
+    ("price", "Kaufpreis"),
+    ("features", "Ausstattung/Besonderheiten"),
+    ("location_description", "Lagebeschreibung"),
+    ("notes", "Sonstige Anmerkungen"),
+]
+
+
+def build_expose_text(customer: dict) -> str:
+    """Wandelt das vom Kunden ausgefüllte Datenblatt in einen Exposé-Text um,
+    ergänzt um den Text eines optional hochgeladenen Exposé-PDFs."""
+    lines = [f"Immobilien-Datenblatt für Kunde '{customer['name']}':", ""]
+    for field, label in DATENBLATT_LABELS:
+        value = (customer.get(field) or "").strip()
+        if value:
+            lines.append(f"{label}: {value}")
+
+    expose_pdf_path = customer.get("expose_pdf_path")
+    if expose_pdf_path and Path(expose_pdf_path).exists():
+        pdf_text = extract_pdf_text(Path(expose_pdf_path))
+        if pdf_text:
+            lines.append("")
+            lines.append("Zusätzliche Informationen aus dem hochgeladenen Exposé:")
+            lines.append(pdf_text)
+
+    return "\n".join(lines).strip()
+
+
 def generate_script(
     reference_transcript: str,
     reference_shotlist: list[dict],
